@@ -35,6 +35,17 @@ class HandVolumeController:
         self.current_gesture = "none"
         self.gesture_hold_time = 0.3  # Hold gesture for 0.3 seconds to activate
         self.gesture_start_time = 0
+        self.vol_range_span = self.max_vol - self.min_vol
+        
+        # Landmark indices (constants)
+        self.INDEX_MCP = 5
+        self.INDEX_TIP = 8
+        self.MIDDLE_MCP = 9
+        self.MIDDLE_TIP = 12
+        self.RING_MCP = 13
+        self.RING_TIP = 16
+        self.PINKY_MCP = 17
+        self.PINKY_TIP = 20
         
         print(f"Volume range: {self.min_vol} to {self.max_vol}")
         
@@ -42,66 +53,71 @@ class HandVolumeController:
         """Map a value from one range to another"""
         return (value - in_min) * (out_max - out_min) / (in_max - in_min) + out_min
     
+    def get_landmark_coords(self, landmarks, index):
+        """Get x, y coordinates for a landmark index"""
+        return landmarks[index][1:]
+    
     def detect_finger_gesture(self, landmarks):
         """Detect if index finger is pointing up or down"""
         if len(landmarks) < 21:
             return "none"
         
-        # Index finger landmarks
-        index_mcp = landmarks[5][1:]   # Index finger MCP (base)
-        index_tip = landmarks[8][1:]   # Index finger tip
+        # Get landmark coordinates using optimized helper function
+        index_mcp = self.get_landmark_coords(landmarks, self.INDEX_MCP)
+        index_tip = self.get_landmark_coords(landmarks, self.INDEX_TIP)
+        middle_mcp = self.get_landmark_coords(landmarks, self.MIDDLE_MCP)
+        middle_tip = self.get_landmark_coords(landmarks, self.MIDDLE_TIP)
+        ring_mcp = self.get_landmark_coords(landmarks, self.RING_MCP)
+        ring_tip = self.get_landmark_coords(landmarks, self.RING_TIP)
+        pinky_mcp = self.get_landmark_coords(landmarks, self.PINKY_MCP)
+        pinky_tip = self.get_landmark_coords(landmarks, self.PINKY_TIP)
         
-        # Middle finger landmarks for comparison
-        middle_mcp = landmarks[9][1:]  # Middle finger MCP
-        middle_tip = landmarks[12][1:] # Middle finger tip
-        
-        # Ring finger landmarks for comparison
-        ring_mcp = landmarks[13][1:]   # Ring finger MCP
-        ring_tip = landmarks[16][1:]   # Ring finger tip
-        
-        # Pinky finger landmarks for comparison
-        pinky_mcp = landmarks[17][1:]  # Pinky finger MCP
-        pinky_tip = landmarks[20][1:]  # Pinky finger tip
-        
-        # Calculate distances from MCP to tip for each finger
+        # Calculate finger extensions (Y-axis distances)
         index_length = abs(index_tip[1] - index_mcp[1])
         middle_length = abs(middle_tip[1] - middle_mcp[1])
         ring_length = abs(ring_tip[1] - ring_mcp[1])
         pinky_length = abs(pinky_tip[1] - pinky_mcp[1])
         
-        # Check if index finger is the most extended
-        index_most_extended = (index_length > middle_length + 15 and 
-                              index_length > ring_length + 15 and 
-                              index_length > pinky_length + 15)
+        # Early exit if index finger isn't significantly extended
+        if index_length <= 40:
+            return "none"
         
-        # Check if other fingers are folded (tips closer to MCP than extended)
-        middle_folded = middle_length < index_length * 0.6
-        ring_folded = ring_length < index_length * 0.6
-        pinky_folded = pinky_length < index_length * 0.6
+        # Check if index finger is the most extended (optimized logic)
+        min_extension_diff = 15
+        index_fold_ratio = 0.6
         
-        # Check if index finger is significantly extended
-        index_extended = index_length > 40
+        if not (index_length > middle_length + min_extension_diff and 
+                index_length > ring_length + min_extension_diff and 
+                index_length > pinky_length + min_extension_diff):
+            return "none"
         
-        if index_most_extended and middle_folded and ring_folded and pinky_folded and index_extended:
-            # Index finger is pointing - check direction
-            finger_vector_y = index_tip[1] - index_mcp[1]
-            
-            if finger_vector_y < -25:  # Pointing up (tip above MCP)
-                return "up"
-            elif finger_vector_y > 25:  # Pointing down (tip below MCP)
-                return "down"
+        # Check if other fingers are folded
+        fold_threshold = index_length * index_fold_ratio
+        if not (middle_length < fold_threshold and 
+                ring_length < fold_threshold and 
+                pinky_length < fold_threshold):
+            return "none"
+        
+        # Determine pointing direction
+        finger_vector_y = index_tip[1] - index_mcp[1]
+        direction_threshold = 25
+        
+        if finger_vector_y < -direction_threshold:
+            return "up"
+        elif finger_vector_y > direction_threshold:
+            return "down"
         
         return "none"
     
     def get_current_volume_percentage(self):
-        """Get current volume as percentage"""
+        """Get current volume as percentage (optimized)"""
         current_vol = self.volume.GetMasterVolumeLevel()
-        return self.map_range(current_vol, self.min_vol, self.max_vol, 0, 100)
+        return (current_vol - self.min_vol) * 100 / self.vol_range_span
     
     def set_volume_percentage(self, percentage):
-        """Set volume by percentage"""
+        """Set volume by percentage (optimized)"""
         percentage = max(0, min(100, percentage))  # Clamp to 0-100
-        volume_level = self.map_range(percentage, 0, 100, self.min_vol, self.max_vol)
+        volume_level = self.min_vol + (percentage * self.vol_range_span / 100)
         self.volume.SetMasterVolumeLevel(volume_level, None)
     
     def process_frame(self, frame):
@@ -119,10 +135,8 @@ class HandVolumeController:
                 self.mp_draw.draw_landmarks(frame, hand_landmarks, self.mp_hands.HAND_CONNECTIONS)
                 
                 # Get landmark positions
-                landmarks = []
-                for id, lm in enumerate(hand_landmarks.landmark):
-                    cx, cy = int(lm.x * w), int(lm.y * h)
-                    landmarks.append([id, cx, cy])
+                landmarks = [[id, int(lm.x * w), int(lm.y * h)] 
+                           for id, lm in enumerate(hand_landmarks.landmark)]
                 
                 if len(landmarks) >= 21:
                     # Detect gesture
@@ -137,16 +151,12 @@ class HandVolumeController:
                         elif current_time - self.gesture_start_time >= self.gesture_hold_time:
                             # Gesture held long enough, check if it's time to adjust volume
                             if current_time - self.last_gesture_time >= self.gesture_interval:
-                                if detected_gesture == "up":
-                                    new_volume = current_volume + self.volume_increment
-                                    self.set_volume_percentage(new_volume)
-                                    self.last_gesture_time = current_time
-                                    print(f"Volume UP: {new_volume:.1f}%")
-                                elif detected_gesture == "down":
-                                    new_volume = current_volume - self.volume_increment
-                                    self.set_volume_percentage(new_volume)
-                                    self.last_gesture_time = current_time
-                                    print(f"Volume DOWN: {new_volume:.1f}%")
+                                # Calculate new volume based on gesture
+                                volume_delta = self.volume_increment if detected_gesture == "up" else -self.volume_increment
+                                new_volume = current_volume + volume_delta
+                                self.set_volume_percentage(new_volume)
+                                self.last_gesture_time = current_time
+                                print(f"Volume {'UP' if detected_gesture == 'up' else 'DOWN'}: {new_volume:.1f}%")
                                 
                                 # Update current volume for display
                                 current_volume = self.get_current_volume_percentage()
@@ -155,11 +165,11 @@ class HandVolumeController:
                         self.current_gesture = "none"
                         self.gesture_start_time = 0
                     
-                    # Draw gesture indicators
-                    index_tip = landmarks[8][1:]  # Index finger tip
+                    # Draw visual feedback
+                    index_tip = self.get_landmark_coords(landmarks, self.INDEX_TIP)
                     cv2.circle(frame, tuple(index_tip), 15, (0, 255, 0), cv2.FILLED)
                     
-                    # Draw gesture status
+                    # Draw gesture status with color coding
                     gesture_color = (0, 255, 0) if detected_gesture != "none" else (255, 255, 255)
                     cv2.putText(frame, f'Gesture: {detected_gesture.upper()}', (50, 50), 
                                cv2.FONT_HERSHEY_SIMPLEX, 1, gesture_color, 2)
@@ -176,17 +186,17 @@ class HandVolumeController:
             self.current_gesture = "none"
             self.gesture_start_time = 0
         
-        # Always display current volume
+        # Draw volume display
         cv2.putText(frame, f'Volume: {current_volume:.1f}%', (50, 130), 
                    cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
         
         # Draw volume bar
-        bar_x, bar_y = 50, 150
-        bar_width, bar_height = 200, 20
+        bar_x, bar_y, bar_width, bar_height = 50, 150, 200, 20
         filled_width = int(bar_width * current_volume / 100)
         
         cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_width, bar_y + bar_height), (255, 255, 255), 2)
-        cv2.rectangle(frame, (bar_x, bar_y), (bar_x + filled_width, bar_y + bar_height), (0, 255, 0), cv2.FILLED)
+        if filled_width > 0:  # Only draw fill if there's volume
+            cv2.rectangle(frame, (bar_x, bar_y), (bar_x + filled_width, bar_y + bar_height), (0, 255, 0), cv2.FILLED)
         
         return frame
     
